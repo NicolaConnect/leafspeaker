@@ -1,0 +1,188 @@
+#!/usr/bin/python3
+"""LeafSpeaker network watchdog (root, long-running).
+
+* Publishes the network state to /run/leafspeaker/net.json for leafd.
+* With no Wi-Fi and no Ethernet for LEAF_HOTSPOT_GRACE seconds, starts an
+  open setup hotspot (10.42.0.1) so the speaker can be configured from a phone.
+* While the hotspot is idle (no phones on it), periodically tries the saved
+  networks again, so a router reboot never strands the speaker.
+"""
+
+import json
+import os
+import shlex
+import subprocess
+import time
+from pathlib import Path
+
+RUN = Path("/run/leafspeaker")
+CONF = Path("/etc/leafspeaker/leafspeaker.conf")
+HOTSPOT_CON = "leaf-setup"
+HOTSPOT_IP = "10.42.0.1"
+IFACE = "wlan0"
+RETRY_EVERY = 300  # s between attempts to rejoin saved networks while hosting
+
+
+def conf() -> dict:
+    out = {}
+    try:
+        for line in CONF.read_text().splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, _, v = line.partition("=")
+                parts = shlex.split(v, comments=True)
+                out[k.strip()] = parts[0] if parts else ""
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def sh(*cmd, timeout=30) -> tuple[int, str]:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return 1, ""
+
+
+def nm_split(line: str) -> list[str]:
+    out, cur, esc = [], [], False
+    for ch in line:
+        if esc:
+            cur.append(ch); esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            out.append("".join(cur)); cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur))
+    return out
+
+
+def write_json(name: str, data) -> None:
+    RUN.mkdir(parents=True, exist_ok=True)
+    tmp = RUN / f".{name}.tmp"
+    tmp.write_text(json.dumps(data))
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, RUN / name)
+
+
+def devices() -> dict[str, tuple[str, str, str]]:
+    """device -> (type, state, connection)"""
+    _, out = sh("nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device")
+    res = {}
+    for line in out.splitlines():
+        p = nm_split(line)
+        if len(p) >= 4:
+            res[p[0]] = (p[1], p[2], p[3])
+    return res
+
+
+def ip_of(dev: str) -> str:
+    _, out = sh("nmcli", "-g", "IP4.ADDRESS", "device", "show", dev)
+    first = out.strip().split("|")[0].strip()
+    return first.split("/")[0] if first else ""
+
+
+def wifi_link() -> tuple[str, int | None]:
+    _, out = sh("nmcli", "-t", "-f", "IN-USE,SIGNAL,SSID", "device", "wifi", "list", "--rescan", "no")
+    for line in out.splitlines():
+        p = nm_split(line)
+        if len(p) >= 3 and p[0] == "*":
+            try:
+                return p[2], int(p[1])
+            except ValueError:
+                return p[2], None
+    return "", None
+
+
+def hotspot_ssid(prefix: str) -> str:
+    try:
+        mac = Path(f"/sys/class/net/{IFACE}/address").read_text().strip().replace(":", "")
+    except OSError:
+        mac = "0000"
+    return f"{prefix}-{mac[-4:].upper()}"[:32]
+
+
+def scan_and_save() -> None:
+    sh("nmcli", "device", "wifi", "rescan", timeout=20)
+    time.sleep(4)
+    _, out = sh("nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "no")
+    best = {}
+    for line in out.splitlines():
+        p = nm_split(line)
+        if len(p) < 3 or not p[0]:
+            continue
+        try:
+            sig = int(p[1])
+        except ValueError:
+            sig = 0
+        if p[0] not in best or sig > best[p[0]]["signal"]:
+            best[p[0]] = {"ssid": p[0], "signal": sig, "security": "" if p[2] in ("", "--") else p[2], "known": False}
+    write_json("wifi-scan.json", sorted(best.values(), key=lambda n: -n["signal"]))
+
+
+def start_hotspot(ssid: str) -> None:
+    scan_and_save()
+    rc, _ = sh("nmcli", "connection", "show", HOTSPOT_CON)
+    if rc != 0:
+        sh("nmcli", "connection", "add", "type", "wifi", "ifname", IFACE, "con-name", HOTSPOT_CON,
+           "autoconnect", "no", "ssid", ssid,
+           "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
+           "ipv4.method", "shared", "ipv4.addresses", f"{HOTSPOT_IP}/24", "ipv6.method", "disabled")
+    else:
+        sh("nmcli", "connection", "modify", HOTSPOT_CON, "802-11-wireless.ssid", ssid)
+    sh("nmcli", "connection", "up", HOTSPOT_CON, timeout=40)
+
+
+def hotspot_has_clients() -> bool:
+    _, out = sh("iw", "dev", IFACE, "station", "dump")
+    return "Station" in out
+
+
+def main() -> None:
+    sh("rfkill", "unblock", "wifi")
+    offline_since = time.monotonic()
+    last_retry = time.monotonic()
+    while True:
+        c = conf()
+        grace = int(c.get("LEAF_HOTSPOT_GRACE") or 90)
+        prefix = c.get("LEAF_HOTSPOT_PREFIX") or "LeafSpeaker-Setup"
+        devs = devices()
+        wifi = devs.get(IFACE, ("wifi", "unavailable", ""))
+        eth_up = any(t == "ethernet" and s == "connected" for t, s, _ in devs.values())
+        hosting = wifi[2] == HOTSPOT_CON and wifi[1] == "connected"
+        wifi_up = wifi[1] == "connected" and not hosting
+
+        if hosting:
+            write_json("net.json", {"mode": "hotspot", "ssid": hotspot_ssid(prefix), "ip": HOTSPOT_IP,
+                                    "signal": None, "ethernet": eth_up})
+            now = time.monotonic()
+            if eth_up:
+                sh("nmcli", "connection", "down", HOTSPOT_CON)
+            elif now - last_retry > RETRY_EVERY and not hotspot_has_clients():
+                last_retry = now
+                sh("nmcli", "connection", "down", HOTSPOT_CON)
+                for _ in range(20):  # let NetworkManager autoconnect saved networks
+                    time.sleep(2)
+                    if devices().get(IFACE, ("", "", ""))[1] == "connected":
+                        break
+                else:
+                    start_hotspot(hotspot_ssid(prefix))
+        elif wifi_up or eth_up:
+            offline_since = time.monotonic()
+            ssid, signal = wifi_link() if wifi_up else ("", None)
+            dev = IFACE if wifi_up else next(d for d, (t, s, _) in devs.items() if t == "ethernet" and s == "connected")
+            write_json("net.json", {"mode": "client", "ssid": ssid, "signal": signal, "ip": ip_of(dev),
+                                    "ethernet": eth_up})
+        else:
+            write_json("net.json", {"mode": "offline", "ssid": "", "signal": None, "ip": ""})
+            if time.monotonic() - offline_since > grace and wifi[1] != "unavailable":
+                start_hotspot(hotspot_ssid(prefix))
+                last_retry = time.monotonic()
+        time.sleep(5)
+
+
+if __name__ == "__main__":
+    main()

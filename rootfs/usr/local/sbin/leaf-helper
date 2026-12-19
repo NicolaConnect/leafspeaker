@@ -1,0 +1,204 @@
+#!/usr/bin/python3
+"""LeafSpeaker privileged helper. Runs as root via sudo from leafd.
+
+Every command and argument is validated here; leafd is not trusted blindly.
+Usage: leaf-helper <command> [args...]   (Wi-Fi password is read from stdin)
+"""
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import uuid
+from pathlib import Path
+
+RUN = Path("/run/leafspeaker")
+STATE = Path("/var/lib/leafspeaker")
+NM_DIR = Path("/etc/NetworkManager/system-connections")
+HOTSPOT_CON = "leaf-setup"
+DAC_OVERLAYS = {
+    "none", "hifiberry-dac", "hifiberry-dacplus-std", "iqaudio-dacplus",
+    "allo-boss-dac-pcm512x-audio", "justboom-dac",
+}
+DAC_BEGIN, DAC_END = "# >>> leafspeaker dac (managed) >>>", "# <<< leafspeaker dac (managed) <<<"
+
+
+def die(msg: str, code: int = 1) -> None:
+    print(msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def run(*cmd: str, check: bool = True, timeout: float = 60) -> str:
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    if check and res.returncode != 0:
+        die((res.stderr or res.stdout).strip() or f"{cmd[0]} failed")
+    return res.stdout
+
+
+def nm_split(line: str) -> list[str]:
+    """Split an `nmcli -t` line on unescaped ':'."""
+    out, cur, esc = [], [], False
+    for ch in line:
+        if esc:
+            cur.append(ch)
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            out.append("".join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    out.append("".join(cur))
+    return out
+
+
+def hotspot_active() -> bool:
+    out = run("nmcli", "-t", "-f", "NAME", "connection", "show", "--active", check=False)
+    return HOTSPOT_CON in out.splitlines()
+
+
+def known_ssids() -> set[str]:
+    out = run("nmcli", "-t", "-f", "NAME,TYPE", "connection", "show", check=False)
+    names = set()
+    for line in out.splitlines():
+        parts = nm_split(line)
+        if len(parts) >= 2 and parts[1] == "802-11-wireless" and parts[0] != HOTSPOT_CON:
+            names.add(parts[0])
+    return names
+
+
+def scan() -> list[dict]:
+    out = run("nmcli", "-t", "-f", "SSID,SIGNAL,SECURITY", "device", "wifi", "list", "--rescan", "yes",
+              check=False, timeout=30)
+    known = known_ssids()
+    best: dict[str, dict] = {}
+    for line in out.splitlines():
+        parts = nm_split(line)
+        if len(parts) < 3 or not parts[0]:
+            continue
+        ssid, sig, sec = parts[0], parts[1], parts[2]
+        try:
+            signal = int(sig)
+        except ValueError:
+            signal = 0
+        if ssid not in best or signal > best[ssid]["signal"]:
+            best[ssid] = {"ssid": ssid, "signal": signal, "security": "" if sec in ("", "--") else sec,
+                          "known": ssid in known}
+    return sorted(best.values(), key=lambda n: (-n["known"], -n["signal"]))
+
+
+def cmd_wifi_scan(_args):
+    if hotspot_active():
+        # Single radio: can't scan while hosting. Use the list saved before the hotspot started.
+        try:
+            print((RUN / "wifi-scan.json").read_text())
+        except OSError:
+            print("[]")
+        return
+    print(json.dumps(scan()))
+
+
+def keyfile_escape(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+
+
+def cmd_wifi_connect(args):
+    if len(args) != 1:
+        die("usage: wifi-connect SSID < password")
+    ssid = args[0]
+    password = sys.stdin.read().rstrip("\n")
+    if not 1 <= len(ssid.encode()) <= 32 or any(c in ssid for c in "\n\r\0"):
+        die("invalid SSID")
+    if password and not 8 <= len(password) <= 63:
+        die("Wi-Fi passwords are 8 to 63 characters")
+    if any(c in password for c in "\n\r\0"):
+        die("invalid password")
+
+    con_id = f"leaf-{hashlib.sha1(ssid.encode()).hexdigest()[:10]}"
+    path = NM_DIR / f"{con_id}.nmconnection"
+    lines = [
+        "[connection]", f"id={con_id}", f"uuid={uuid.uuid4()}", "type=wifi",
+        "autoconnect=true", "autoconnect-priority=10", "interface-name=wlan0", "",
+        "[wifi]", "mode=infrastructure", f"ssid={keyfile_escape(ssid)}", "",
+    ]
+    if password:
+        lines += ["[wifi-security]", "key-mgmt=wpa-psk", f"psk={keyfile_escape(password)}", ""]
+    lines += ["[ipv4]", "method=auto", "", "[ipv6]", "method=auto", "addr-gen-mode=default", ""]
+
+    NM_DIR.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write("\n".join(lines))
+    run("nmcli", "connection", "reload")
+
+    if hotspot_active():
+        run("nmcli", "connection", "down", HOTSPOT_CON, check=False)
+        time.sleep(2)
+    res = subprocess.run(["nmcli", "-w", "45", "connection", "up", "id", con_id],
+                         capture_output=True, text=True, timeout=60)
+    if res.returncode != 0:
+        # Leave the profile in place (the network may just be out of range);
+        # leaf-netwatch brings the setup hotspot back if nothing connects.
+        die("Could not connect. Check the password and that the network is in range.")
+    print(json.dumps({"ok": True, "ssid": ssid}))
+
+
+def cmd_set_dac(args):
+    if len(args) != 1 or args[0] not in DAC_OVERLAYS:
+        die("unknown overlay")
+    overlay = args[0]
+    cfg = Path("/boot/firmware/config.txt")
+    if not cfg.exists():
+        cfg = Path("/boot/config.txt")
+    text = cfg.read_text()
+    text = re.sub(rf"\n?{re.escape(DAC_BEGIN)}.*?{re.escape(DAC_END)}\n?", "\n", text, flags=re.S).rstrip("\n") + "\n"
+    if overlay != "none":
+        text += f"\n{DAC_BEGIN}\ndtoverlay={overlay}\n{DAC_END}\n"
+    tmp = cfg.with_suffix(".leaf-tmp")
+    tmp.write_text(text)
+    os.replace(tmp, cfg)
+    run("sync")
+
+
+def later(*cmd: str) -> None:
+    """Run a command 2 s from now, so the HTTP response gets out first."""
+    run("systemd-run", "--no-block", "--on-active=2", "--timer-property=AccuracySec=100ms", *cmd)
+
+
+def cmd_forget_spotify(_args):
+    run("systemctl", "stop", "go-librespot")
+    state = STATE / "librespot" / "state.json"
+    try:
+        state.unlink()
+    except FileNotFoundError:
+        pass
+    run("systemctl", "start", "go-librespot")
+
+
+COMMANDS = {
+    "restart-librespot": lambda a: run("systemctl", "restart", "go-librespot"),
+    "reboot": lambda a: later("/bin/systemctl", "reboot"),
+    "poweroff": lambda a: later("/bin/systemctl", "poweroff"),
+    "forget-spotify": cmd_forget_spotify,
+    "wifi-scan": cmd_wifi_scan,
+    "wifi-connect": cmd_wifi_connect,
+    "set-dac": cmd_set_dac,
+    "update-check": lambda a: run("/usr/local/sbin/leaf-update", "--check", timeout=90),
+    "update-apply": lambda a: run("systemctl", "start", "--no-block", "leaf-update.service"),
+}
+
+
+def main() -> None:
+    if os.geteuid() != 0:
+        die("must run as root")
+    if len(sys.argv) < 2 or sys.argv[1] not in COMMANDS:
+        die("usage: leaf-helper {" + ",".join(COMMANDS) + "}")
+    COMMANDS[sys.argv[1]](sys.argv[2:])
+
+
+if __name__ == "__main__":
+    main()

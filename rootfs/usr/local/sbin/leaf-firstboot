@@ -1,0 +1,20 @@
+#!/bin/bash
+# LeafSpeaker first boot: unblock Wi-Fi, set sane mixer levels, mark done.
+set -u
+
+DONE=/var/lib/leafspeaker/.firstboot-done
+mkdir -p /var/lib/leafspeaker
+
+rfkill unblock wifi 2>/dev/null || true
+
+# go-librespot controls volume in software; keep the hardware mixers at 100 %
+# so the full range is available (and unmuted) on every card.
+for card in $(awk '{print $1}' /proc/asound/cards 2>/dev/null | grep -E '^[0-9]+$'); do
+  for ctl in PCM Master Digital Headphone HDMI; do
+    amixer -q -c "$card" sset "$ctl" 100% unmute 2>/dev/null || true
+  done
+done
+alsactl store 2>/dev/null || true
+
+touch "$DONE"
+exit 0
