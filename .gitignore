@@ -1,0 +1,21 @@
+# Build outputs
+dist/
+image/work/
+image/deploy/
+image/stage-leafspeaker/01-leafspeaker/files/
+*.img
+*.img.xz
+*.zip
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Dev runtime state
+dev/state/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
