@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install LeafSpeaker on an existing Raspberry Pi OS Lite (64-bit) system.
 #
-#   curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/main/tools/install.sh | sudo bash -s -- <owner>/<repo>
+#   curl -fsSL https://raw.githubusercontent.com/NicolaConnect/leafspeaker/main/tools/install.sh | sudo bash -s -- NicolaConnect/leafspeaker
 #   sudo tools/install.sh --bundle dist/leafspeaker-0.1.0-arm64.tar.gz      # local bundle
 set -euo pipefail
 

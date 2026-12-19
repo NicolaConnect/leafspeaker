@@ -91,7 +91,7 @@ Images built this way self-update from the same repository.
 You need Linux or **WSL2 with Docker**. It takes 30–60 minutes.
 
 ```bash
-LEAF_UPDATE_REPO=you/leafspeaker image/build.sh
+LEAF_UPDATE_REPO=NicolaConnect/leafspeaker image/build.sh
 # optional: LEAF_WIFI_SSID=Home LEAF_WIFI_PASSWORD=secret  → skips the setup hotspot
 #           LEAF_WIFI_COUNTRY=IT LEAF_TIMEZONE=Europe/Rome LEAF_ENABLE_SSH=1 LEAF_USER_PASS=…
 ```
@@ -101,7 +101,7 @@ The output goes to `image/deploy/`.
 ### Installing on an existing Raspberry Pi OS Lite (64-bit)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/you/leafspeaker/main/tools/install.sh | sudo bash -s -- you/leafspeaker
+curl -fsSL https://raw.githubusercontent.com/NicolaConnect/leafspeaker/main/tools/install.sh | sudo bash -s -- NicolaConnect/leafspeaker
 ```
 
 ## Development
