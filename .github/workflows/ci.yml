@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Python compiles
+        run: |
+          python -m py_compile leafd/*.py dev/*.py tools/*.py
+          for f in rootfs/usr/local/sbin/leaf-helper rootfs/usr/local/sbin/leaf-netwatch rootfs/usr/local/sbin/leaf-update; do
+            python -m py_compile "$f"
+          done
+      - name: JavaScript parses
+        run: node --check web/app.js && node --check web/sw.js
+      - name: ShellCheck
+        run: |
+          shellcheck -S warning install-system.sh tools/*.sh image/*.sh \
+            image/stage-leafspeaker/prerun.sh image/stage-leafspeaker/01-leafspeaker/00-run.sh \
+            rootfs/usr/local/sbin/leaf-firstboot dev/container-test.sh
+
+  smoke-test:
+    # Native arm64 runner: the same CPU architecture as the Raspberry Pi 3B+ (64-bit OS).
+    runs-on: ubuntu-24.04-arm
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install and run LeafSpeaker in Debian trixie
+        run: docker run --rm -v "$PWD:/src:ro" debian:trixie bash /src/dev/container-test.sh
