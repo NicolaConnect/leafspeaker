@@ -1,0 +1,102 @@
+name: Release
+
+# Push a tag like v0.2.0 to publish:
+#   - leafspeaker-<version>-arm64.tar.gz (+ .sha256): the update bundle that speakers download
+#   - leafspeaker-<version>.img.xz: the flashable SD-card image
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (without v), e.g. 0.2.0-beta.1"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: v
+        run: |
+          v="${{ github.event.inputs.version || github.ref_name }}"
+          echo "version=${v#v}" >> "$GITHUB_OUTPUT"
+      - name: Build update bundle
+        run: |
+          echo "${{ steps.v.outputs.version }}" > VERSION
+          tools/package.sh "${{ steps.v.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle
+          path: |
+            dist/leafspeaker-*-arm64.tar.gz
+            dist/leafspeaker-*-arm64.tar.gz.sha256
+
+  image:
+    # Native arm64 runner: pi-gen builds without QEMU emulation (much faster).
+    runs-on: ubuntu-24.04-arm
+    needs: bundle
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: bundle
+          path: dist
+      - name: Prepare LeafSpeaker stage
+        env:
+          LEAF_UPDATE_REPO: ${{ github.repository }}
+          LEAF_UPDATE_CHANNEL: ${{ contains(needs.bundle.outputs.version, '-') && 'beta' || 'stable' }}
+        run: image/prepare-stage.sh "dist/leafspeaker-${{ needs.bundle.outputs.version }}-arm64.tar.gz"
+      - name: Build image with pi-gen
+        id: build
+        uses: usimd/pi-gen-action@v2
+        with:
+          image-name: leafspeaker-${{ needs.bundle.outputs.version }}
+          pi-gen-release: LeafSpeaker
+          pi-gen-version: arm64
+          release: trixie
+          stage-list: stage0 stage1 stage2 ./image/stage-leafspeaker
+          hostname: leafspeaker
+          username: leaf
+          password: leafspeaker
+          disable-first-boot-user-rename: 1
+          enable-ssh: 0
+          locale: en_US.UTF-8
+          timezone: Europe/Rome
+          keyboard-keymap: us
+          keyboard-layout: English (US)
+          wpa-country: IT
+          compression: xz
+          compression-level: 6
+          export-last-stage-only: true
+          increase-runner-disk-size: true
+      - uses: actions/upload-artifact@v4
+        with:
+          name: image
+          path: ${{ steps.build.outputs.image-path }}
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: [bundle, image]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Checksum image
+        run: cd out && for f in *.img.xz; do sha256sum "$f" > "$f.sha256"; done; ls -la
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.bundle.outputs.version }}
+        run: |
+          pre=""; case "$V" in *-*) pre="--prerelease";; esac
+          gh release create "v$V" out/* --repo "${{ github.repository }}" \
+            --title "LeafSpeaker $V" --generate-notes $pre
