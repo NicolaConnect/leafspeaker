@@ -1,0 +1,13 @@
+[Unit]
+Description=LeafSpeaker first boot preparation
+ConditionPathExists=!/var/lib/leafspeaker/.firstboot-done
+After=sound.target
+Before=leafd.service go-librespot.service leaf-netwatch.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/leaf-firstboot
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

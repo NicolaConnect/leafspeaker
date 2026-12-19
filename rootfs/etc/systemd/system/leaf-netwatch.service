@@ -1,0 +1,13 @@
+[Unit]
+Description=LeafSpeaker network watchdog (starts the setup hotspot without Wi-Fi)
+After=NetworkManager.service
+Requires=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/leaf-netwatch
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

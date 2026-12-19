@@ -1,0 +1,23 @@
+[Unit]
+Description=LeafSpeaker control daemon (web UI + API)
+After=network.target avahi-daemon.service
+Wants=network.target
+
+[Service]
+Type=simple
+User=leaf
+Group=leaf
+WorkingDirectory=/opt/leafspeaker/current
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -m leafd
+Restart=always
+RestartSec=2
+# Bind port 80 without running as root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+# No ProtectSystem/PrivateTmp here: leaf-helper runs via sudo inside this
+# unit's mount namespace and must be able to write /etc and /boot.
+StateDirectory=leafspeaker
+StateDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

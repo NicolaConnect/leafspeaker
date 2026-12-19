@@ -1,0 +1,3 @@
+# leafd (user "leaf") may run the LeafSpeaker helper as root. The helper
+# validates every argument; nothing else is granted.
+leaf ALL=(root) NOPASSWD: /usr/local/sbin/leaf-helper

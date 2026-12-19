@@ -1,0 +1,23 @@
+[Unit]
+Description=LeafSpeaker Spotify Connect engine (go-librespot)
+After=network-online.target sound.target avahi-daemon.service leafd.service
+Wants=network-online.target avahi-daemon.service
+
+[Service]
+Type=simple
+User=leaf
+Group=leaf
+SupplementaryGroups=audio
+# leafd writes the config on its first start; until then this unit retries.
+ExecStartPre=/usr/bin/test -s /var/lib/leafspeaker/librespot/config.yml
+ExecStart=/opt/leafspeaker/current/bin/go-librespot --config_dir /var/lib/leafspeaker/librespot
+Restart=always
+RestartSec=3
+Nice=-10
+IOSchedulingClass=realtime
+ProtectSystem=full
+ProtectHome=read-only
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

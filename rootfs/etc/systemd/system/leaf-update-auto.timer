@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for LeafSpeaker updates every few hours
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=4h
+RandomizedDelaySec=30min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
