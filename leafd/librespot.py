@@ -18,8 +18,9 @@ COVER_HOSTS = ("i.scdn.co", "mosaic.scdn.co", "image-cdn-ak.spotifycdn.com", "im
 
 
 class Librespot:
-    def __init__(self, base_url: str):
+    def __init__(self, base_url: str, allow_local_covers: bool = False):
         self.base = base_url
+        self.allow_local_covers = allow_local_covers  # dev mock serves its own covers
         self.session: aiohttp.ClientSession | None = None
         self.clients: set[web.WebSocketResponse] = set()
         self.online = False
@@ -59,7 +60,8 @@ class Librespot:
 
     async def cover(self, url: str) -> tuple[bytes, str] | None:
         parts = urlsplit(url)
-        if parts.scheme != "https" or parts.hostname not in COVER_HOSTS:
+        local = self.allow_local_covers and url.startswith(self.base + "/")
+        if not local and (parts.scheme != "https" or parts.hostname not in COVER_HOSTS):
             return None
         if url in self._covers:
             self._covers.move_to_end(url)

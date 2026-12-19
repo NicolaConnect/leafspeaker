@@ -52,7 +52,7 @@ class App:
         self.cfg = cfg
         self.settings = Settings(cfg.state_dir, cfg.librespot_config_dir)
         self.system = System(cfg)
-        self.player = Librespot(cfg.librespot_url)
+        self.player = Librespot(cfg.librespot_url, allow_local_covers=cfg.dev)
         self.throttle = auth.LoginThrottle()
         self._watch_task: asyncio.Task | None = None
         self._last_info = ""
