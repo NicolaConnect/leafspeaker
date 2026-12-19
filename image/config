@@ -1,0 +1,17 @@
+# pi-gen configuration for the LeafSpeaker image (sourced by image/build.sh).
+IMG_NAME="leafspeaker"
+PI_GEN_RELEASE="LeafSpeaker"
+TARGET_HOSTNAME="leafspeaker"
+FIRST_USER_NAME="leaf"
+FIRST_USER_PASS="${LEAF_USER_PASS:-leafspeaker}"
+DISABLE_FIRST_BOOT_USER_RENAME=1
+ENABLE_SSH="${LEAF_ENABLE_SSH:-0}"
+LOCALE_DEFAULT="en_US.UTF-8"
+KEYBOARD_KEYMAP="us"
+KEYBOARD_LAYOUT="English (US)"
+TIMEZONE_DEFAULT="${LEAF_TIMEZONE:-Europe/Rome}"
+# Wi-Fi regulatory country. Raspberry Pi OS blocks Wi-Fi until this is set.
+WPA_COUNTRY="${LEAF_WIFI_COUNTRY:-IT}"
+DEPLOY_COMPRESSION="xz"
+COMPRESSION_LEVEL=6
+STAGE_LIST="stage0 stage1 stage2 stage-leafspeaker"
