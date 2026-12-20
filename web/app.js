@@ -66,7 +66,9 @@ function dialog(html, bind) {
   return new Promise((resolve) => {
     let settled = false;
     const done = (v) => { if (settled) return; settled = true; dlg.close(); resolve(v); };
-    dlg.onclose = () => done(null);
+    // close() fires its event asynchronously: when one dialog chains into the
+    // next, the old event lands on the new handler. Only a real close counts.
+    dlg.onclose = () => { if (!dlg.open) done(null); };
     dlg.onclick = (e) => {
       if (e.target === dlg) return done(null);
       const b = e.target.closest("[data-v]");
